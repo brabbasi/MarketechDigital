@@ -98,13 +98,19 @@ export default function JarvisPortal() {
 
   useEffect(() => {
     let cancelled = false;
+    let generation = 0;
+    let active: AbortController | undefined;
 
     async function refresh() {
+      const requestGeneration = ++generation;
+      active?.abort();
+      const controller = new AbortController();
+      active = controller;
+      const current = () => !cancelled && generation === requestGeneration && !controller.signal.aborted;
       try {
-        const response = await fetch("/api/jarvis/state", { cache: "no-store" });
+        const response = await fetch("/api/jarvis/state", { cache: "no-store", signal: controller.signal });
+        if (!current()) return;
         if (!response.ok) {
-          // This is an operational diagnosis, never permission to surface
-          // stale/demonstration workforce data as currently executing.
           let reason: unknown;
           try {
             const problem = await response.json();
@@ -112,7 +118,7 @@ export default function JarvisPortal() {
           } catch {
             reason = undefined;
           }
-          if (!cancelled) {
+          if (current()) {
             setSnapshot(null);
             setProjects([]);
             setReadModelIssue(unavailableHint(reason, response.status));
@@ -121,18 +127,20 @@ export default function JarvisPortal() {
           return;
         }
         const next = (await response.json()) as JarvisState;
-        if (cancelled) return;
+        if (!current()) return;
         setSnapshot(next);
         setProjects(next.projects);
         setReadModelIssue("");
         setReadModelStatus(next.source);
       } catch {
-        if (!cancelled) {
+        if (current()) {
           setSnapshot(null);
           setProjects([]);
           setReadModelIssue("The browser could not reach the read-model API. Check the current Preview deployment, protection session and network.");
           setReadModelStatus("unavailable");
         }
+      } finally {
+        if (active === controller) active = undefined;
       }
     }
 
@@ -140,6 +148,8 @@ export default function JarvisPortal() {
     const timer = window.setInterval(refresh, 5000);
     return () => {
       cancelled = true;
+      ++generation;
+      active?.abort();
       window.clearInterval(timer);
     };
   }, []);

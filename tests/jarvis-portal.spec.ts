@@ -582,6 +582,39 @@ test.describe("JARVIS Founder Portal", () => {
     await expect(page.getByTestId("founder-truth-strip")).toHaveCount(0);
   });
 
+  test("superseded successful poll cannot restore state after newer outage", async ({ page, request }, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium");
+    const response = await request.get("/api/jarvis/state");
+    expect(response.ok()).toBe(true);
+    const fixture = await response.json();
+    let calls = 0;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let oldFinished = false;
+    await page.route("**/api/jarvis/state", async route => {
+      const number = ++calls;
+      if (number === 1) {
+        await held;
+        try { await route.fulfill({ json: fixture }); } catch { /* superseded request aborted */ }
+        finally { oldFinished = true; }
+      } else if (number === 2) {
+        await route.fulfill({ status: 503, json: { reason: "mirror_stale_or_clock_invalid" } });
+      } else {
+        await route.fulfill({ json: fixture });
+      }
+    });
+    try {
+      await page.goto("/jarvis");
+      await expect.poll(() => calls).toBeGreaterThanOrEqual(2);
+      await expect(page.getByTestId("read-model-gate")).toBeVisible();
+      release();
+      await expect.poll(() => oldFinished).toBe(true);
+      await expect(page.getByTestId("read-model-gate")).toBeVisible();
+      await expect(page.getByTestId("founder-truth-strip")).toHaveCount(0);
+      await expect(page.getByTestId("founder-truth-strip")).toBeVisible({ timeout: 12000 });
+    } finally { release(); }
+  });
+
   test("desktop cockpit stays compact and makes project-to-agent focus obvious", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-chromium");
 
