@@ -734,6 +734,42 @@ test.describe("JARVIS Founder Portal", () => {
     expect(await page.evaluate(() => (window as any).__founderVoiceDenied)).toEqual({ starts: 0, speaks: 0 });
   });
 
+  test("local Founder conversation uses same cockpit input, keeps token in tab, labels model output", async ({ page }, testInfo) => {
+    const token = "fixture_" + "t".repeat(40);
+    let requests = 0;
+    await page.route("**/api/jarvis/local-chat", async route => {
+      if (route.request().method() === "GET") {
+        await route.fulfill({ json: { mode: "LOCAL_ONLY_READ_ONLY", gateway: "EXISTING_JARVIS" } });
+        return;
+      }
+      requests++;
+      expect(route.request().headers().authorization).toBe("Bearer " + token);
+      expect(route.request().postDataJSON()).toEqual({ question: "Explain the company status" });
+      await route.fulfill({ json: { answer: "Synthetic model response", answer_kind: "LOCAL_MODEL_UNVERIFIED",
+        mode: "READ_ONLY_NO_ACTIONS", source_timestamp: "2026-12-05T20:00:00Z", source_fresh: false } });
+    });
+    await page.goto("/jarvis");
+    const surface = testInfo.project.name === "mobile-chromium" ? "mobile" : "desktop";
+    const panel = page.getByTestId(surface + "-local-conversation");
+    const input = page.getByTestId(surface + "-ask-input");
+    const answer = page.getByTestId(surface + "-jarvis-answer");
+    await expect(panel).toBeVisible();
+    await panel.getByRole("textbox", { name: "Local gateway token" }).count().then(async count => {
+      if (count) await panel.getByRole("textbox", { name: "Local gateway token" }).fill(token);
+      else await panel.getByLabel("Local gateway token").fill(token);
+    });
+    await input.fill("Explain the company status");
+    await panel.getByRole("button", { name: "Ask local AI" }).click();
+    await expect(answer).toContainText("LOCAL AI · UNVERIFIED MODEL OUTPUT");
+    await expect(answer).toContainText("Gateway snapshot stale or unavailable");
+    await expect(answer).toContainText("Synthetic model response");
+    expect(requests).toBe(1);
+    await panel.getByRole("button", { name: "Lock local AI" }).click();
+    await expect(panel.getByLabel("Local gateway token")).toHaveValue("");
+    await expect(answer).not.toContainText("Synthetic model response");
+    expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]).includes("fixture_"))).toBe(false);
+  });
+
   test("desktop cockpit stays compact and makes project-to-agent focus obvious", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-chromium");
 

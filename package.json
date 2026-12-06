@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "qa:jarvis": "playwright test tests/jarvis-portal.spec.ts"
+    "qa:jarvis": "playwright test tests/jarvis-portal.spec.ts",
+    "start:jarvis-local": "node scripts/jarvis-local-cockpit.mjs",
+    "qa:jarvis-local": "node --test tests/jarvis-local-chat.test.mjs"
   },
   "dependencies": {
     "@vercel/blob": "2.6.1",

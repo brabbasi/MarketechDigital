@@ -1221,3 +1221,9 @@
 .voicePanel p{margin:5px 0 0;color:#93aec0;font-size:9px;line-height:1.4}
 .voicePanel .voiceButtons button:focus-visible{outline:2px solid #5cbcff;outline-offset:2px}
 @media(max-width:640px){.mobileAsk .voicePanel{min-height:0;padding:0;border:0;background:transparent}.voicePanel .voiceButtons button{min-height:40px;font-size:11px}.voicePanel p{font-size:10px}}
+
+.localConversation{margin-top:7px;border:1px solid rgba(45,180,237,.25);border-radius:7px;padding:7px;min-width:0;background:#061827}
+.localConversation p{font-size:10px;color:#a9d5ed;margin:4px 0;line-height:1.4}
+.localConversation input{box-sizing:border-box;width:100%;height:32px;padding:5px 7px;background:#05101b;border:1px solid #24526e;color:#def3ff;border-radius:5px;font-size:11px}
+.localConversation .voiceButtons button{min-height:32px;padding:5px 7px;border:1px solid #24526e;border-radius:6px;background:#0a2942;color:#bdefff;font-size:10px;width:auto}
+.localConversation button:disabled{opacity:.5}

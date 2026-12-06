@@ -225,6 +225,121 @@ function FounderVoiceControls({ voice, answer, surface }: {
   </div>;
 }
 
+
+const LOCAL_CONVERSATION_ORIGIN = "http://127.0.0.1:3100";
+const LOCAL_CONVERSATION_PATH = "/api/jarvis/local-chat";
+
+function useLocalConversation(setAnswer: (text: string) => void, clearQuery: (text: string) => void) {
+  const [available, setAvailable] = useState(false);
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+  const cancel = useCallback(() => {
+    const request = pending.current;
+    pending.current = null;
+    request?.abort();
+    setBusy(false);
+  }, []);
+  const lock = useCallback(() => {
+    cancel();
+    setToken("");
+  }, [cancel]);
+  useEffect(() => {
+    if (window.location.origin !== LOCAL_CONVERSATION_ORIGIN) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3000);
+    fetch(LOCAL_CONVERSATION_PATH, { cache: "no-store", credentials: "omit", redirect: "error", signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) return;
+        const result = await response.json();
+        if (!controller.signal.aborted && result.mode === "LOCAL_ONLY_READ_ONLY" && result.gateway === "EXISTING_JARVIS") setAvailable(true);
+      }).catch(() => {}).finally(() => window.clearTimeout(timer));
+    const hide = () => {
+      if (document.hidden) {
+        lock();
+        clearQuery("");
+        setAnswer("Local conversation cleared while hidden. No action was executed.");
+      }
+    };
+    const leave = () => lock();
+    document.addEventListener("visibilitychange", hide);
+    window.addEventListener("pagehide", leave);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", hide);
+      window.removeEventListener("pagehide", leave);
+      lock();
+    };
+  }, [lock, clearQuery, setAnswer]);
+  async function ask(question: string) {
+    if (!available || window.location.origin !== LOCAL_CONVERSATION_ORIGIN || pending.current) return;
+    if (!/^[A-Za-z0-9_-]{32,180}$/.test(token) || !question.trim() || question.length > 1500) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    const deadline = window.setTimeout(() => controller.abort(), 116000);
+    setAnswer("Local model is answering from its own sanitized snapshot. No action is being executed.");
+    clearQuery("");
+    try {
+      const response = await fetch(LOCAL_CONVERSATION_PATH, {
+        method: "POST", credentials: "omit", cache: "no-store", redirect: "error",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: JSON.stringify({ question: question.trim() }), signal: controller.signal,
+      });
+      if (pending.current !== controller) return;
+      if (!response.ok) {
+        if (response.status === 401) setToken("");
+        setAnswer(response.status === 429 ? "Local model busy. Try again after its current reply." :
+          "Local AI unavailable or token rejected. No answer fabricated; no action executed.");
+        return;
+      }
+      const result = await response.json();
+      if (pending.current !== controller || controller.signal.aborted) return;
+      if (result.mode !== "READ_ONLY_NO_ACTIONS" || result.answer_kind !== "LOCAL_MODEL_UNVERIFIED" ||
+          typeof result.answer !== "string" || !result.answer.trim() || result.answer.length > 8000 ||
+          typeof result.source_fresh !== "boolean" ||
+          (result.source_timestamp !== null && (typeof result.source_timestamp !== "string" || !Number.isFinite(Date.parse(result.source_timestamp)))) ||
+          (result.source_fresh && result.source_timestamp === null)) throw new Error("Invalid response");
+      setAnswer("LOCAL AI · UNVERIFIED MODEL OUTPUT · " +
+        (result.source_fresh ? "Gateway snapshot fresh" : "Gateway snapshot stale or unavailable") +
+        " · Snapshot " + (result.source_timestamp ?? "unknown") +
+        " · No action executed.\n" + result.answer);
+    } catch {
+      if (pending.current === controller) setAnswer("Local conversation interrupted or unavailable. No answer fabricated; no action executed.");
+    } finally {
+      window.clearTimeout(deadline);
+      if (pending.current === controller) {
+        pending.current = null;
+        setBusy(false);
+      }
+    }
+  }
+  return { available, token, setToken, busy, ask, cancel, lock };
+}
+
+function LocalConversationControls({ local, question, surface, stopVoice, setAnswer }: {
+  local: ReturnType<typeof useLocalConversation>;
+  question: string;
+  surface: "desktop" | "mobile";
+  stopVoice: () => void;
+  setAnswer: (value: string) => void;
+}) {
+  if (!local.available) return null;
+  return <section className={styles.localConversation} data-testid={surface + "-local-conversation"}>
+    <p>LOCAL AI · Read-only model; gateway evidence is separate from this portal mirror.</p>
+    <input aria-label="Local gateway token" type="password" autoComplete="off" maxLength={180}
+      value={local.token} disabled={local.busy} onChange={event => local.setToken(event.target.value)} placeholder="Local gateway token (tab only)"/>
+    <div className={styles.voiceButtons}>
+      <button type="button" disabled={local.busy || !question.trim() || !/^[A-Za-z0-9_-]{32,180}$/.test(local.token)}
+        onClick={() => { stopVoice(); void local.ask(question); }}>Ask local AI</button>
+      <button type="button" disabled={!local.busy && !local.token}
+        onClick={() => { local.lock(); stopVoice(); setAnswer("Local conversation locked. No action executed."); }}>Lock local AI</button>
+    </div>
+    <p role="status">{local.busy ? "Waiting for local model" : "No cloud conversation fallback. Token is not saved."}</p>
+  </section>;
+}
+
 export default function JarvisPortal() {
   const [snapshot,setSnapshot] = useState<JarvisState | null>(null);
   const [projects,setProjects] = useState<JarvisProject[]>([]);
@@ -242,6 +357,7 @@ export default function JarvisPortal() {
   const [query,setQuery] = useState("");
   const voice = useFounderVoice(setQuery);
   const [jarvisAnswer,setJarvisAnswer] = useState("Ask what changed, what is blocked, which agents are working, or what needs your approval.");
+  const local = useLocalConversation(setJarvisAnswer, setQuery);
   const [approvalState,setApprovalState] = useState<Record<string,string>>({});
   const [mobileView,setMobileView] = useState<"jarvis"|"agents"|"projects"|"tasks"|"approvals"|"history">("jarvis");
 
@@ -276,6 +392,7 @@ export default function JarvisPortal() {
     let requestDeadline: number | undefined;
 
     function showUnavailable(hint: string) {
+      local.lock();
       voice.stopVoice();
       setQuery("");
       setJarvisAnswer("Company read model unavailable. Ask again after a verified snapshot returns.");
@@ -393,6 +510,7 @@ export default function JarvisPortal() {
   }
   function confirmAssignment(){
     if(!pendingAssignment) return;
+    local.cancel();
     if(snapshot?.source==="mirror"){
       setJarvisAnswer("The live Founder Intent path is not activated yet. No assignment was written; the trusted mirror remains read-only.");
       setPendingAssignment(null);
@@ -407,6 +525,7 @@ export default function JarvisPortal() {
   }
   function askJarvis(question = query){
     if (!snapshot || !question.trim()) return;
+    local.cancel();
     voice.stopVoice();
     const normalized=question.toLowerCase();
     let answer="I can summarize company state, agent assignments, project worklanes, approvals and blockers from the governed read model.";
@@ -445,6 +564,7 @@ export default function JarvisPortal() {
     }));
 
   function recordApprovalPreview(id:string, decision:"APPROVED PREVIEW"|"REJECTED PREVIEW"){
+    local.cancel();
     if(snapshot?.source==="mirror"){
       setJarvisAnswer("Founder Intent signing is not activated. The trusted mirror is read-only, so no approval or rejection was recorded.");
       return;
@@ -500,7 +620,7 @@ export default function JarvisPortal() {
           ["tasks","Tasks"],
           ["approvals","Approvals"],
           ["history","History"],
-        ] as const).map(([id,label])=><button key={id} className={mobileView===id?styles.mobileNavActive:""} onClick={()=>{voice.stopVoice();setMobileView(id)}}>{label}</button>)}
+        ] as const).map(([id,label])=><button key={id} className={mobileView===id?styles.mobileNavActive:""} onClick={()=>{local.cancel();voice.stopVoice();setMobileView(id)}}>{label}</button>)}
       </nav>
 
       <div className={styles.mobileShell} data-testid="mobile-shell">
@@ -543,6 +663,7 @@ export default function JarvisPortal() {
             <div data-testid="mobile-jarvis-answer">{jarvisAnswer}</div>
             <label><input data-testid="mobile-ask-input" aria-label="Ask JARVIS" maxLength={1500} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>e.key==="Enter"&&askJarvis()} placeholder="What changed? What is blocked?"/><button onClick={()=>askJarvis()}>Ask</button></label>
             <FounderVoiceControls voice={voice} answer={jarvisAnswer} surface="mobile"/>
+            <LocalConversationControls local={local} question={query} surface="mobile" stopVoice={voice.stopVoice} setAnswer={setJarvisAnswer}/>
           </section>
         </section>}
 
@@ -730,6 +851,7 @@ export default function JarvisPortal() {
             <header>ASK JARVIS</header>
             <div className={styles.answer} data-testid="desktop-jarvis-answer">{jarvisAnswer}</div>
             <FounderVoiceControls voice={voice} answer={jarvisAnswer} surface="desktop"/>
+            <LocalConversationControls local={local} question={query} surface="desktop" stopVoice={voice.stopVoice} setAnswer={setJarvisAnswer}/>
             <div className={styles.chips}><button onClick={()=>askJarvis("What is blocked?")}>Blockers</button><button onClick={()=>setJarvisAnswer("Select a project, then drag a glowing agent node onto it. JARVIS validates scope before creating an Assist assignment.")}>How do I assign help?</button><button onClick={()=>setJarvisAnswer("Agent -> Projects -> Workers -> History is preserved separately so you can see accountability and exact execution evidence.")}>Show history model</button></div>
           </section>
         </aside>
