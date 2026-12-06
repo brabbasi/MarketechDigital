@@ -1,7 +1,7 @@
 import http from "node:http";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createLocalChatHandler, LOCAL_ORIGIN, CHAT_PATH } from "../scripts/jarvis-local-chat.mjs";
+import { createLocalChatHandler, gatewayChat, LOCAL_ORIGIN, CHAT_PATH } from "../scripts/jarvis-local-chat.mjs";
 
 test("local-only cockpit chat contract and no unauthorized forwarding", async () => {
   const calls = [];
@@ -63,6 +63,58 @@ test("local-only cockpit chat contract and no unauthorized forwarding", async ()
     invalid = true;
     assert.equal((await request()).status,503);
   } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test("gateway rejection or abort closes an unfinished upstream socket", { timeout: 15000 }, async () => {
+  let mode = "oversized";
+  let observed;
+  let closed;
+  const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    req.resume();
+    const socket = req.socket;
+    socket.once("close", () => closed());
+    res.writeHead(mode === "busy" ? 429 : 200, { "Content-Type": "application/json" });
+    res.write(mode === "oversized" ? "x".repeat(50000) : "{");
+    // Deliberately never finish the response, including for a non-200 status.
+    observed();
+  });
+  server.on("connection", socket => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(8898, "127.0.0.1", resolve);
+  });
+  async function within(promise, label) {
+    let timer;
+    try {
+      await Promise.race([promise, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(label)), 2500);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+  try {
+    for (mode of ["oversized", "busy", "aborted"]) {
+      const received = new Promise(resolve => { observed = resolve; });
+      const disconnected = new Promise(resolve => { closed = resolve; });
+      const controller = new AbortController();
+      const rejected = assert.rejects(gatewayChat({
+        token: "fixture_" + "x".repeat(40), question: "fixture", signal: controller.signal,
+      }), error => error.status === (mode === "busy" ? 429 : 503));
+      if (mode === "aborted") {
+        await within(received, "gateway never received abort fixture");
+        controller.abort();
+      }
+      await within(rejected, "gateway did not reject " + mode);
+      await within(disconnected, "upstream connection leaked after " + mode);
+      assert.equal(sockets.size, 0);
+    }
+  } finally {
+    for (const socket of sockets) socket.destroy();
     await new Promise(resolve => server.close(resolve));
   }
 });

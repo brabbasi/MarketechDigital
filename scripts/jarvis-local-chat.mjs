@@ -24,7 +24,7 @@ function send(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-function boundedBody(stream, limit, deadline) {
+function boundedBody(stream, limit, deadline, { destroyOnError = false } = {}) {
   return new Promise((resolve, reject) => {
     let length = 0;
     const chunks = [];
@@ -39,8 +39,16 @@ function boundedBody(stream, limit, deadline) {
       stream.off("aborted", aborted);
       stream.off("error", aborted);
       stream.off("close", closed);
-      if (error) { stream.resume(); reject(error); }
-      else resolve(data);
+      if (error) {
+        if (destroyOnError) {
+          // Rejected upstream responses must not be drained indefinitely.
+          stream.once("error", () => {});
+          stream.destroy();
+        } else {
+          stream.resume();
+        }
+        reject(error);
+      } else resolve(data);
     }
     function dataReceived(chunk) {
       length += chunk.length;
@@ -95,14 +103,22 @@ export function gatewayChat({ token, question, signal }) {
       },
     }, async response => {
       if (response.statusCode !== 200) {
-        response.resume();
         const status = response.statusCode === 401 ? 401 : response.statusCode === 429 ? 429 : 503;
+        response.once("error", () => {});
+        response.destroy();
+        call.destroy();
         reject(new ChatError(status, status === 401 ? "Local gateway token rejected" :
           status === 429 ? "Local model busy" : "Local gateway unavailable"));
         return;
       }
-      try { resolve(decodeJSON(await boundedBody(response, RESPONSE_LIMIT, 105000))); }
-      catch { reject(new ChatError(503, "Invalid or interrupted local gateway response")); }
+      try {
+        resolve(decodeJSON(await boundedBody(response, RESPONSE_LIMIT, 105000, { destroyOnError: true })));
+      } catch {
+        response.once("error", () => {});
+        response.destroy();
+        call.destroy();
+        reject(new ChatError(503, "Invalid or interrupted local gateway response"));
+      }
     });
     call.once("error", () => reject(new ChatError(503, "Local gateway unavailable")));
     call.end(payload);
