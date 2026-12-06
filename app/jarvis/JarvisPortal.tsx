@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import styles from "./jarvis.module.css";
 import {
   demoJarvisState,
@@ -53,6 +53,178 @@ function unavailableHint(reason: unknown, status?: number): string {
     : "The read-model API failed or rejected its mirror. Inspect the protected /api/jarvis/state response for the exact nonsecret reason.";
 }
 
+
+// Reuse the mobile lab's push-to-talk interaction, but require on-device
+// recognition and an explicitly local synthesis voice. No remote speech fallback.
+type LocalRecognition = {
+  processLocally?: boolean;
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  abort(): void;
+};
+type VoiceWindow = Window & {
+  SpeechRecognition?: new () => LocalRecognition;
+  webkitSpeechRecognition?: new () => LocalRecognition;
+};
+
+function useFounderVoice(setQuery: (value: string) => void) {
+  const recognition = useRef<LocalRecognition | null>(null);
+  const spoken = useRef<SpeechSynthesisUtterance | null>(null);
+  const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [status, setStatus] = useState("On-device voice only. Dictate, review, then Ask. No commands are executed.");
+
+  const stopVoice = useCallback(() => {
+    const previous = recognition.current;
+    recognition.current = null;
+    if (previous) { try { previous.abort(); } catch { /* already stopped */ } }
+    const hadSpeech = spoken.current !== null;
+    spoken.current = null;
+    if (hadSpeech && "speechSynthesis" in window) window.speechSynthesis.cancel();
+    setListening(false);
+    setSpeaking(false);
+  }, []);
+
+  useEffect(() => {
+    const hidden = () => {
+      if (document.hidden) {
+        stopVoice();
+        setStatus("Voice stopped because the page is hidden.");
+      }
+    };
+    const leaving = () => stopVoice();
+    document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("pagehide", leaving);
+    return () => {
+      document.removeEventListener("visibilitychange", hidden);
+      window.removeEventListener("pagehide", leaving);
+      stopVoice();
+    };
+  }, [stopVoice]);
+
+  function dictate() {
+    stopVoice();
+    if (!window.isSecureContext) {
+      setStatus("Microphone requires a secure browser context. Type your question instead.");
+      return;
+    }
+    const browser = window as VoiceWindow;
+    const Recognition = browser.SpeechRecognition || browser.webkitSpeechRecognition;
+    if (!Recognition) {
+      setStatus("This browser has no supported on-device dictation. Type your question instead.");
+      return;
+    }
+    try {
+      const session = new Recognition();
+      if (!("processLocally" in session)) {
+        setStatus("On-device dictation is unavailable. Cloud recognition is disabled; type your question instead.");
+        return;
+      }
+      session.processLocally = true;
+      if (session.processLocally !== true) {
+        setStatus("Could not require local recognition. Type your question instead.");
+        return;
+      }
+      session.lang = "en-CA";
+      session.continuous = false;
+      session.interimResults = false;
+      recognition.current = session;
+      session.onresult = event => {
+        if (recognition.current !== session) return;
+        const transcript = event.results?.[0]?.[0]?.transcript;
+        stopVoice();
+        if (typeof transcript === "string" && transcript.trim()) {
+          setQuery(transcript.trim().slice(0, 1500));
+          setStatus("Dictation captured. Review the Ask field before sending.");
+        } else {
+          setStatus("No usable dictation captured. Type or try again.");
+        }
+      };
+      session.onerror = () => {
+        if (recognition.current !== session) return;
+        stopVoice();
+        setStatus("Local dictation unavailable or denied. Check microphone permission and the local language pack, or type your question.");
+      };
+      session.onend = () => {
+        if (recognition.current !== session) return;
+        recognition.current = null;
+        setListening(false);
+        setStatus("Dictation ended. Type or try again.");
+      };
+      setListening(true);
+      setStatus("Listening on-device. Stop anytime; text is never submitted automatically.");
+      session.start();
+    } catch {
+      stopVoice();
+      setStatus("Unable to start local dictation. Type your question instead.");
+    }
+  }
+
+  function readReply(answer: string) {
+    stopVoice();
+    if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
+      setStatus("Spoken replies are unavailable on this browser.");
+      return;
+    }
+    try {
+      const voice = window.speechSynthesis.getVoices().find(candidate =>
+        candidate.localService === true && /^en(?:-|$)/i.test(candidate.lang)
+      );
+      if (!voice) {
+        setStatus("No local English speech voice is available. Cloud speech is disabled.");
+        return;
+      }
+      const utterance = new SpeechSynthesisUtterance(answer.slice(0, 1500));
+      utterance.voice = voice;
+      utterance.lang = voice.lang;
+      utterance.rate = 1;
+      spoken.current = utterance;
+      utterance.onend = () => {
+        if (spoken.current !== utterance) return;
+        spoken.current = null;
+        setSpeaking(false);
+        setStatus("Spoken reply finished.");
+      };
+      utterance.onerror = () => {
+        if (spoken.current !== utterance) return;
+        stopVoice();
+        setStatus("Local spoken reply failed. Read the text instead.");
+      };
+      setSpeaking(true);
+      setStatus("Reading the displayed reply with a local speech voice.");
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      stopVoice();
+      setStatus("Local spoken reply failed. Read the text instead.");
+    }
+  }
+  function stop() {
+    stopVoice();
+    setStatus("Voice stopped. No action was executed.");
+  }
+  return { dictate, readReply, stop, stopVoice, listening, speaking, status };
+}
+
+function FounderVoiceControls({ voice, answer, surface }: {
+  voice: ReturnType<typeof useFounderVoice>;
+  answer: string;
+  surface: "desktop" | "mobile";
+}) {
+  return <div className={styles.voicePanel} data-testid={surface + "-voice"}>
+    <div className={styles.voiceButtons}>
+      <button type="button" onClick={voice.dictate} disabled={voice.listening || voice.speaking} aria-pressed={voice.listening}>Dictate locally</button>
+      <button type="button" onClick={() => voice.readReply(answer)} disabled={voice.listening || voice.speaking}>Read reply aloud</button>
+      <button type="button" onClick={voice.stop} disabled={!voice.listening && !voice.speaking}>Stop voice</button>
+    </div>
+    <p role="status">{voice.status}</p>
+  </div>;
+}
+
 export default function JarvisPortal() {
   const [snapshot,setSnapshot] = useState<JarvisState | null>(null);
   const [projects,setProjects] = useState<JarvisProject[]>([]);
@@ -68,6 +240,7 @@ export default function JarvisPortal() {
   const [pendingAssignment,setPendingAssignment] = useState<{agentId:string;projectId:string}|null>(null);
   const [assignmentRole,setAssignmentRole] = useState("Assist");
   const [query,setQuery] = useState("");
+  const voice = useFounderVoice(setQuery);
   const [jarvisAnswer,setJarvisAnswer] = useState("Ask what changed, what is blocked, which agents are working, or what needs your approval.");
   const [approvalState,setApprovalState] = useState<Record<string,string>>({});
   const [mobileView,setMobileView] = useState<"jarvis"|"agents"|"projects"|"tasks"|"approvals"|"history">("jarvis");
@@ -103,6 +276,9 @@ export default function JarvisPortal() {
     let requestDeadline: number | undefined;
 
     function showUnavailable(hint: string) {
+      voice.stopVoice();
+      setQuery("");
+      setJarvisAnswer("Company read model unavailable. Ask again after a verified snapshot returns.");
       setSnapshot(null);
       setProjects([]);
       setReadModelIssue(hint);
@@ -229,8 +405,10 @@ export default function JarvisPortal() {
     setSelectedProjectId(pendingAssignment.projectId);
     setPendingAssignment(null);
   }
-  function askJarvis(){
-    const normalized=query.toLowerCase();
+  function askJarvis(question = query){
+    if (!snapshot || !question.trim()) return;
+    voice.stopVoice();
+    const normalized=question.toLowerCase();
     let answer="I can summarize company state, agent assignments, project worklanes, approvals and blockers from the governed read model.";
     if(normalized.includes("block")){
       const blocked=tasks.filter(task=>task.state==="blocked");
@@ -243,7 +421,7 @@ export default function JarvisPortal() {
       const unknown=agents.filter(agent=>agent.state==="unknown").length;
       answer=snapshot?.source==="mirror"
         ? `The sanitized mirror explicitly marks ${running} agent${running===1?"":"s"} running and leaves ${unknown} agent${unknown===1?"":"s"} with unknown live activity. I will not infer activity from org membership.`
-        : `${running} agents are shown running in this preview. Select any agent to inspect its projects, workers, history and skills.`;
+        : "This is a preview or static fallback, not live worker execution evidence. Select an agent to inspect its recorded assignments and skills.";
     }
     if(normalized.includes("approval")){
       const needsFounder=tasks.filter(task=>task.state==="founder");
@@ -252,7 +430,7 @@ export default function JarvisPortal() {
     if(normalized.includes("revenue") && snapshot){
       answer=`The read model shows ${snapshot.revenue.qualifiedProspects} qualified prospects, ${snapshot.revenue.pendingIndependentReview} pending independent review, and ${snapshot.revenue.historicalReviewedCoverage} with historical independent-review coverage. ${snapshot.revenue.currentEvidenceValidFounderApproved===null?"The current evidence-valid Founder-approved subset is not supplied by this mirror.":`${snapshot.revenue.currentEvidenceValidFounderApproved} Founder-approved unsent identities are explicitly revalidated as evidence-valid, with ${snapshot.revenue.knownRequalificationHolds ?? "unknown"} known evidence-drift holds.`} Outbound is ${snapshot.revenue.outboundHeld?"held":"not marked held"} by the current authority state.`;
     }
-    setJarvisAnswer(answer);
+    setJarvisAnswer(`${sourceLabel}. Snapshot ${snapshot.generatedAt}. ${answer} Read-only; no action executed.`);
     setQuery("");
   }
 
@@ -299,7 +477,7 @@ export default function JarvisPortal() {
       <div className={styles.grid}/>
       <header className={styles.topbar}>
         <div className={styles.brand}><span className={styles.mark}>M</span><div><strong>MARKETECH DIGITAL</strong><small>JARVIS · COMPANY OS</small></div></div>
-        <div className={styles.askTop}><span>⌕</span><input value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>e.key==="Enter"&&askJarvis()} placeholder="Ask JARVIS anything..."/><button onClick={askJarvis}>ASK</button></div>
+        <div className={styles.askTop}><span>⌕</span><input data-testid="desktop-ask-input" aria-label="Ask JARVIS" maxLength={1500} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>e.key==="Enter"&&askJarvis()} placeholder="Ask JARVIS about company status"/><button onClick={()=>askJarvis()}>ASK</button></div>
         <div className={styles.founder}><i/><div><strong>Founder</strong><small>{readModelStatus.toUpperCase()} READ MODEL · NO AUTHORITY</small></div></div>
         <section className={[styles.liveSourceBanner,sourceLive?styles.liveSourceConnected:styles.liveSourceOffline].join(" ")} data-testid="live-source-banner">
           <div>
@@ -322,7 +500,7 @@ export default function JarvisPortal() {
           ["tasks","Tasks"],
           ["approvals","Approvals"],
           ["history","History"],
-        ] as const).map(([id,label])=><button key={id} className={mobileView===id?styles.mobileNavActive:""} onClick={()=>setMobileView(id)}>{label}</button>)}
+        ] as const).map(([id,label])=><button key={id} className={mobileView===id?styles.mobileNavActive:""} onClick={()=>{voice.stopVoice();setMobileView(id)}}>{label}</button>)}
       </nav>
 
       <div className={styles.mobileShell} data-testid="mobile-shell">
@@ -362,8 +540,9 @@ export default function JarvisPortal() {
 
           <section className={styles.mobileAsk}>
             <header>ASK JARVIS</header>
-            <div>{jarvisAnswer}</div>
-            <label><input value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>e.key==="Enter"&&askJarvis()} placeholder="What changed? What is blocked?"/><button onClick={askJarvis}>Ask</button></label>
+            <div data-testid="mobile-jarvis-answer">{jarvisAnswer}</div>
+            <label><input data-testid="mobile-ask-input" aria-label="Ask JARVIS" maxLength={1500} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>e.key==="Enter"&&askJarvis()} placeholder="What changed? What is blocked?"/><button onClick={()=>askJarvis()}>Ask</button></label>
+            <FounderVoiceControls voice={voice} answer={jarvisAnswer} surface="mobile"/>
           </section>
         </section>}
 
@@ -549,8 +728,9 @@ export default function JarvisPortal() {
 
           <section className={styles.jarvisChat}>
             <header>ASK JARVIS</header>
-            <div className={styles.answer}>{jarvisAnswer}</div>
-            <div className={styles.chips}><button onClick={()=>{setQuery("What is blocked?");setTimeout(askJarvis,0)}}>Blockers</button><button onClick={()=>setJarvisAnswer("Select a project, then drag a glowing agent node onto it. JARVIS validates scope before creating an Assist assignment.")}>How do I assign help?</button><button onClick={()=>setJarvisAnswer("Agent -> Projects -> Workers -> History is preserved separately so you can see accountability and exact execution evidence.")}>Show history model</button></div>
+            <div className={styles.answer} data-testid="desktop-jarvis-answer">{jarvisAnswer}</div>
+            <FounderVoiceControls voice={voice} answer={jarvisAnswer} surface="desktop"/>
+            <div className={styles.chips}><button onClick={()=>askJarvis("What is blocked?")}>Blockers</button><button onClick={()=>setJarvisAnswer("Select a project, then drag a glowing agent node onto it. JARVIS validates scope before creating an Assist assignment.")}>How do I assign help?</button><button onClick={()=>setJarvisAnswer("Agent -> Projects -> Workers -> History is preserved separately so you can see accountability and exact execution evidence.")}>Show history model</button></div>
           </section>
         </aside>
       </div>

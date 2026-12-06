@@ -1212,3 +1212,12 @@
   .liveSourceBanner>div small{display:none}
   .liveSourceBanner aside small{display:none}
 }
+
+/* Founder voice controls share one on-device session across responsive surfaces. */
+.voicePanel{margin-top:7px;min-width:0}
+.voiceButtons{display:flex;gap:5px;flex-wrap:wrap}
+.voicePanel .voiceButtons button{width:auto;min-height:32px;padding:5px 7px;border:1px solid rgba(45,180,237,.3);border-radius:7px;background:#0a2942;color:#bdefff;font-size:10px;cursor:pointer}
+.voicePanel .voiceButtons button:disabled{opacity:.5;cursor:default}
+.voicePanel p{margin:5px 0 0;color:#93aec0;font-size:9px;line-height:1.4}
+.voicePanel .voiceButtons button:focus-visible{outline:2px solid #5cbcff;outline-offset:2px}
+@media(max-width:640px){.mobileAsk .voicePanel{min-height:0;padding:0;border:0;background:transparent}.voicePanel .voiceButtons button{min-height:40px;font-size:11px}.voicePanel p{font-size:10px}}

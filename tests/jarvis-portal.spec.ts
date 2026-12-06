@@ -657,6 +657,83 @@ test.describe("JARVIS Founder Portal", () => {
     }
   });
 
+  test("Founder voice uses local recognition, review-before-send and local-only speech", async ({ page }, testInfo) => {
+    await page.addInitScript(() => {
+      const state: any = { starts: 0, aborts: 0, speaks: 0, cancels: 0, last: null, local: false, voice: null };
+      (window as any).__founderVoiceTest = state;
+      class Recognition {
+        processLocally = false;
+        lang = "";
+        continuous = false;
+        interimResults = false;
+        onresult: any;
+        onerror: any;
+        onend: any;
+        start() { state.starts++; state.local = this.processLocally; state.last = this; }
+        abort() { state.aborts++; }
+      }
+      class Utterance {
+        text: string;
+        voice: any;
+        constructor(text: string) { this.text = text; }
+      }
+      Object.defineProperty(window, "SpeechRecognition", { configurable: true, value: Recognition });
+      Object.defineProperty(window, "SpeechSynthesisUtterance", { configurable: true, value: Utterance });
+      Object.defineProperty(window, "speechSynthesis", { configurable: true, value: {
+        getVoices: () => [
+          { name: "Remote English", lang: "en-CA", localService: false },
+          { name: "Local English", lang: "en-CA", localService: true },
+        ],
+        speak: (u: any) => { state.speaks++; state.voice = u.voice?.name; state.text = u.text; },
+        cancel: () => { state.cancels++; },
+      } });
+    });
+    await page.goto("/jarvis");
+    const surface = testInfo.project.name === "mobile-chromium" ? "mobile" : "desktop";
+    const panel = page.getByTestId(surface + "-voice");
+    const input = page.getByTestId(surface + "-ask-input");
+    const answer = page.getByTestId(surface + "-jarvis-answer");
+    await expect(panel).toBeVisible();
+    const initial = await answer.textContent();
+    await panel.getByRole("button", { name: "Dictate locally" }).click();
+    expect(await page.evaluate(() => (window as any).__founderVoiceTest.local)).toBe(true);
+    await page.evaluate(() => (window as any).__founderVoiceTest.last.onresult({ results: [[{ transcript: "What is blocked?" }]] }));
+    await expect(input).toHaveValue("What is blocked?");
+    await expect(answer).toHaveText(initial ?? "");
+    await input.press("Enter");
+    await expect(answer).toContainText("Read-only; no action executed.");
+    await expect(answer).toContainText("Snapshot");
+    await panel.getByRole("button", { name: "Read reply aloud" }).click();
+    expect(await page.evaluate(() => (window as any).__founderVoiceTest.voice)).toBe("Local English");
+    await panel.getByRole("button", { name: "Stop voice" }).click();
+    expect(await page.evaluate(() => (window as any).__founderVoiceTest.cancels)).toBe(1);
+    await panel.getByRole("button", { name: "Dictate locally" }).click();
+    await panel.getByRole("button", { name: "Stop voice" }).click();
+    await page.evaluate(() => (window as any).__founderVoiceTest.last.onresult({ results: [[{ transcript: "late cancelled text" }]] }));
+    await expect(input).toHaveValue("");
+  });
+
+  test("Founder voice refuses browsers without local-only recognition or a local speech voice", async ({ page }, testInfo) => {
+    await page.addInitScript(() => {
+      const state = { starts: 0, speaks: 0 };
+      (window as any).__founderVoiceDenied = state;
+      class CloudOnlyRecognition { start() { state.starts++; } abort() {} }
+      Object.defineProperty(window, "SpeechRecognition", { configurable: true, value: CloudOnlyRecognition });
+      Object.defineProperty(window, "speechSynthesis", { configurable: true, value: {
+        getVoices: () => [{ name: "Remote", lang: "en-CA", localService: false }],
+        speak: () => { state.speaks++; }, cancel: () => {},
+      } });
+    });
+    await page.goto("/jarvis");
+    const surface = testInfo.project.name === "mobile-chromium" ? "mobile" : "desktop";
+    const panel = page.getByTestId(surface + "-voice");
+    await panel.getByRole("button", { name: "Dictate locally" }).click();
+    await expect(panel.getByRole("status")).toContainText("Cloud recognition is disabled");
+    await panel.getByRole("button", { name: "Read reply aloud" }).click();
+    await expect(panel.getByRole("status")).toContainText("Cloud speech is disabled");
+    expect(await page.evaluate(() => (window as any).__founderVoiceDenied)).toEqual({ starts: 0, speaks: 0 });
+  });
+
   test("desktop cockpit stays compact and makes project-to-agent focus obvious", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-chromium");
 
