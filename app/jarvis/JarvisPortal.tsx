@@ -98,15 +98,41 @@ export default function JarvisPortal() {
 
   useEffect(() => {
     let cancelled = false;
-    let generation = 0;
     let active: AbortController | undefined;
+    let nextPoll: number | undefined;
+    let requestDeadline: number | undefined;
+
+    function showUnavailable(hint: string) {
+      setSnapshot(null);
+      setProjects([]);
+      setReadModelIssue(hint);
+      setReadModelStatus("unavailable");
+    }
+
+    // Serialize ordinary polls. A stalled request is retired at its deadline;
+    // only the controller that owns this cycle may update state or reschedule.
+    function finish(controller: AbortController) {
+      if (active !== controller) return;
+      window.clearTimeout(requestDeadline);
+      requestDeadline = undefined;
+      active = undefined;
+      if (!cancelled) nextPoll = window.setTimeout(refresh, 5000);
+    }
 
     async function refresh() {
-      const requestGeneration = ++generation;
-      active?.abort();
+      nextPoll = undefined;
+      if (cancelled || active) return;
       const controller = new AbortController();
       active = controller;
-      const current = () => !cancelled && generation === requestGeneration && !controller.signal.aborted;
+      const current = () => !cancelled && active === controller && !controller.signal.aborted;
+
+      requestDeadline = window.setTimeout(() => {
+        if (!current()) return;
+        controller.abort();
+        showUnavailable("The read-model request timed out. Wait for the next verified snapshot.");
+        finish(controller);
+      }, 10000);
+
       try {
         const response = await fetch("/api/jarvis/state", { cache: "no-store", signal: controller.signal });
         if (!current()) return;
@@ -118,12 +144,7 @@ export default function JarvisPortal() {
           } catch {
             reason = undefined;
           }
-          if (current()) {
-            setSnapshot(null);
-            setProjects([]);
-            setReadModelIssue(unavailableHint(reason, response.status));
-            setReadModelStatus("unavailable");
-          }
+          if (current()) showUnavailable(unavailableHint(reason, response.status));
           return;
         }
         const next = (await response.json()) as JarvisState;
@@ -133,24 +154,20 @@ export default function JarvisPortal() {
         setReadModelIssue("");
         setReadModelStatus(next.source);
       } catch {
-        if (current()) {
-          setSnapshot(null);
-          setProjects([]);
-          setReadModelIssue("The browser could not reach the read-model API. Check the current Preview deployment, protection session and network.");
-          setReadModelStatus("unavailable");
-        }
+        if (current()) showUnavailable("The browser could not reach the read-model API. Check the current Preview deployment, protection session and network.");
       } finally {
-        if (active === controller) active = undefined;
+        finish(controller);
       }
     }
 
     refresh();
-    const timer = window.setInterval(refresh, 5000);
     return () => {
       cancelled = true;
-      ++generation;
-      active?.abort();
-      window.clearInterval(timer);
+      window.clearTimeout(nextPoll);
+      window.clearTimeout(requestDeadline);
+      const controller = active;
+      active = undefined;
+      controller?.abort();
     };
   }, []);
 

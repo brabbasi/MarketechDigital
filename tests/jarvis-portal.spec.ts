@@ -582,37 +582,79 @@ test.describe("JARVIS Founder Portal", () => {
     await expect(page.getByTestId("founder-truth-strip")).toHaveCount(0);
   });
 
-  test("superseded successful poll cannot restore state after newer outage", async ({ page, request }, testInfo) => {
+  test("slow failed poll finishes without overlap and clears the previous snapshot", async ({ page, request }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-chromium");
+    test.setTimeout(45000);
     const response = await request.get("/api/jarvis/state");
     expect(response.ok()).toBe(true);
     const fixture = await response.json();
     let calls = 0;
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
-    let oldFinished = false;
     await page.route("**/api/jarvis/state", async route => {
       const number = ++calls;
-      if (number === 1) {
+      if (number === 2) {
         await held;
-        try { await route.fulfill({ json: fixture }); } catch { /* superseded request aborted */ }
-        finally { oldFinished = true; }
-      } else if (number === 2) {
-        await route.fulfill({ status: 503, json: { reason: "mirror_stale_or_clock_invalid" } });
+        try {
+          await route.fulfill({ status: 503, json: { reason: "mirror_stale_or_clock_invalid" } });
+        } catch { /* the unpatched client may abort the request */ }
       } else {
         await route.fulfill({ json: fixture });
       }
     });
     try {
       await page.goto("/jarvis");
-      await expect.poll(() => calls).toBeGreaterThanOrEqual(2);
-      await expect(page.getByTestId("read-model-gate")).toBeVisible();
+      await expect(page.getByTestId("founder-truth-strip")).toBeVisible();
+      await expect.poll(() => calls, { timeout: 10000 }).toBe(2);
+      // Longer than the ordinary five-second polling delay, but below the
+      // ten-second deadline. The failed request must not be superseded.
+      await new Promise(resolve => setTimeout(resolve, 6200));
+      expect(calls).toBe(2);
       release();
-      await expect.poll(() => oldFinished).toBe(true);
       await expect(page.getByTestId("read-model-gate")).toBeVisible();
       await expect(page.getByTestId("founder-truth-strip")).toHaveCount(0);
       await expect(page.getByTestId("founder-truth-strip")).toBeVisible({ timeout: 12000 });
-    } finally { release(); }
+    } finally {
+      release();
+    }
+  });
+
+  test("timed-out poll clears previous state, rejects its late reply and recovers", async ({ page, request }, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-chromium");
+    test.setTimeout(45000);
+    const response = await request.get("/api/jarvis/state");
+    expect(response.ok()).toBe(true);
+    const fixture = await response.json();
+    let calls = 0;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let lateReplyFinished = false;
+    await page.route("**/api/jarvis/state", async route => {
+      const number = ++calls;
+      if (number === 2) {
+        await held;
+        try { await route.fulfill({ json: fixture }); }
+        catch { /* deadline aborted the original request */ }
+        finally { lateReplyFinished = true; }
+      } else {
+        await route.fulfill({ json: fixture });
+      }
+    });
+    try {
+      await page.goto("/jarvis");
+      await expect(page.getByTestId("founder-truth-strip")).toBeVisible();
+      await expect.poll(() => calls, { timeout: 10000 }).toBe(2);
+      await expect(page.getByTestId("read-model-gate")).toBeVisible({ timeout: 13000 });
+      await expect(page.getByTestId("read-model-gate")).toContainText("timed out");
+      await expect(page.getByTestId("founder-truth-strip")).toHaveCount(0);
+      release();
+      await expect.poll(() => lateReplyFinished).toBe(true);
+      await expect(page.getByTestId("read-model-gate")).toBeVisible();
+      await expect(page.getByTestId("founder-truth-strip")).toHaveCount(0);
+      await expect(page.getByTestId("founder-truth-strip")).toBeVisible({ timeout: 12000 });
+    } finally {
+      release();
+    }
   });
 
   test("desktop cockpit stays compact and makes project-to-agent focus obvious", async ({ page }, testInfo) => {
