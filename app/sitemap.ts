@@ -19,6 +19,12 @@ export default function sitemap(): MetadataRoute.Sitemap {
       priority: 0.9
     },
     {
+      url: absoluteUrl("/ai-front-desk"),
+      lastModified: now,
+      changeFrequency: "weekly",
+      priority: 0.9
+    },
+    {
       url: absoluteUrl("/insights"),
       lastModified: now,
       changeFrequency: "weekly",

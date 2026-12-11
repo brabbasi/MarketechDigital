@@ -8,6 +8,7 @@ import MarketechDiceNav from "@/components/MarketechDiceNav";
 const navItems = [
   { label: "Home", href: "/" },
   { label: "Services", href: "/services" },
+  { label: "AI Front Desk", href: "/ai-front-desk" },
   { label: "Systems", href: "/systems" },
   { label: "TradePilot AI", href: "/tradepilot" },
   { label: "Work", href: "/work" },

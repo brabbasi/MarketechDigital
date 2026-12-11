@@ -83,6 +83,18 @@ export default function ServicesPage() {
         </p>
       </section>
 
+      <section className="services-note" aria-labelledby="ai-front-desk-callout">
+        <div className="services-label"><span /> New for Ottawa local businesses</div>
+        <h2 id="ai-front-desk-callout">AI Front Desk: never miss another call.</h2>
+        <p>
+          An AI receptionist that answers your phone 24/7, books appointments, texts back missed calls, and follows up with leads. Built for clinics, trades, and family-owned businesses. Starter from $997 setup + $197/mo (CAD).
+        </p>
+        <div className="starter-actions">
+          <Link href="/ai-front-desk">See AI Front Desk →</Link>
+          <Link href="/ai-front-desk#calculator">Missed-call calculator</Link>
+        </div>
+      </section>
+
       <section id="core-services" className="services-hero" aria-labelledby="core-services-title">
         <div className="services-label"><span /> Core services</div>
         <h2 id="core-services-title">Build the digital foundation first.</h2>
