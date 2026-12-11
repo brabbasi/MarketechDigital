@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 const cleanNav = [
   ["Home", "/"],
   ["Services", "/services"],
+  ["AI Front Desk", "/ai-front-desk"],
   ["Systems", "/systems"],
   ["TradePilot AI", "/tradepilot"],
   ["Work", "/work"],
